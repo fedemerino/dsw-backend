@@ -232,8 +232,22 @@ export const getUserListings = async (req, res) => {
 
 export const createListing = async (req, res) => {
   try {
-    const { error, data } = listingSchema.safeParse(req.body);
     const { email } = req.user;
+
+    // A host must connect MercadoPago before publishing - otherwise a guest
+    // could book a listing with nowhere for the payment to go.
+    const host = await prisma.user.findUnique({
+      where: { email },
+      select: { mpAccessToken: true },
+    });
+    if (!host?.mpAccessToken) {
+      return res.status(403).json({
+        message:
+          'Necesitás conectar tu cuenta de MercadoPago antes de publicar un alojamiento.',
+      });
+    }
+
+    const { error, data } = listingSchema.safeParse(req.body);
     if (error) {
       return res.status(400).json({ error: error.message });
     }

@@ -33,6 +33,9 @@ jest.mock('@prisma/client', () => ({
       create: jest.fn(),
       findMany: jest.fn(),
     },
+    user: {
+      findUnique: jest.fn(),
+    },
   })),
 }));
 
@@ -41,6 +44,7 @@ const {
   listing: listingMock,
   booking: bookingMock,
   favorite: favoriteMock,
+  user: userMock,
 } = prismaInstance;
 
 const mockRes = () => {
@@ -210,6 +214,7 @@ describe('createListing', () => {
   };
 
   it('creates a listing for valid input', async () => {
+    userMock.findUnique.mockResolvedValue({ mpAccessToken: 'encrypted(x)' });
     listingMock.create.mockResolvedValue({ id: 'listing-1', ...validBody });
     const req = { body: validBody, user: { email: 'host@example.com' } };
     const res = mockRes();
@@ -220,6 +225,7 @@ describe('createListing', () => {
   });
 
   it('rejects invalid input', async () => {
+    userMock.findUnique.mockResolvedValue({ mpAccessToken: 'encrypted(x)' });
     const req = { body: { title: '' }, user: { email: 'host@example.com' } };
     const res = mockRes();
 
@@ -230,6 +236,7 @@ describe('createListing', () => {
   });
 
   it('returns 500 on a database error', async () => {
+    userMock.findUnique.mockResolvedValue({ mpAccessToken: 'encrypted(x)' });
     listingMock.create.mockRejectedValue(new Error('db down'));
     const req = { body: validBody, user: { email: 'host@example.com' } };
     const res = mockRes();
@@ -237,6 +244,17 @@ describe('createListing', () => {
     await createListing(req, res);
 
     expect(res.status).toHaveBeenCalledWith(500);
+  });
+
+  it('rejects with 403 when the host has no MercadoPago account connected', async () => {
+    userMock.findUnique.mockResolvedValue({ mpAccessToken: null });
+    const req = { body: validBody, user: { email: 'host@example.com' } };
+    const res = mockRes();
+
+    await createListing(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(listingMock.create).not.toHaveBeenCalled();
   });
 });
 

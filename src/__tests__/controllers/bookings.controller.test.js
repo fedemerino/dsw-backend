@@ -56,6 +56,7 @@ jest.mock('../../services/mercadopago.service.js', () => ({
   MercadoPagoService: jest.fn().mockImplementation(() => ({
     createPreference: jest.fn(),
     refundPayment: jest.fn(),
+    refreshAccessToken: jest.fn(),
   })),
 }));
 
@@ -428,9 +429,15 @@ describe('cancelBooking', () => {
       userEmail: 'guest@example.com',
       status: 'CONFIRMED',
       startDate: new Date(Date.now() + 1000 * 60 * 60 * 24),
-      listing: { userEmail: 'host@example.com' },
+      listing: {
+        userEmail: 'host@example.com',
+        user: { email: 'host@example.com', mpAccessToken: 'encrypted(x)' },
+      },
       payment: { status: 'APPROVED', paymentId: 'mp-payment-1' },
     });
+    mercadoPagoInstance.refreshAccessToken.mockResolvedValue(
+      'host-access-token'
+    );
     mercadoPagoInstance.refundPayment.mockResolvedValue({ id: 'refund-1' });
     bookingMock.update.mockResolvedValue({
       id: 'b1',
@@ -449,8 +456,13 @@ describe('cancelBooking', () => {
 
     await cancelBooking(req, res);
 
+    expect(mercadoPagoInstance.refreshAccessToken).toHaveBeenCalledWith({
+      email: 'host@example.com',
+      mpAccessToken: 'encrypted(x)',
+    });
     expect(mercadoPagoInstance.refundPayment).toHaveBeenCalledWith(
-      'mp-payment-1'
+      'mp-payment-1',
+      'host-access-token'
     );
     expect(paymentMock.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -467,9 +479,15 @@ describe('cancelBooking', () => {
       userEmail: 'guest@example.com',
       status: 'CONFIRMED',
       startDate: new Date(Date.now() + 1000 * 60 * 60 * 24),
-      listing: { userEmail: 'host@example.com' },
+      listing: {
+        userEmail: 'host@example.com',
+        user: { email: 'host@example.com', mpAccessToken: 'encrypted(x)' },
+      },
       payment: { status: 'APPROVED', paymentId: 'mp-payment-1' },
     });
+    mercadoPagoInstance.refreshAccessToken.mockResolvedValue(
+      'host-access-token'
+    );
     mercadoPagoInstance.refundPayment.mockRejectedValue(
       new Error('MercadoPago is down')
     );
@@ -493,9 +511,15 @@ describe('cancelBooking', () => {
       userEmail: 'guest@example.com',
       status: 'CONFIRMED',
       startDate: new Date(Date.now() + 1000 * 60 * 60 * 24),
-      listing: { userEmail: 'host@example.com' },
+      listing: {
+        userEmail: 'host@example.com',
+        user: { email: 'host@example.com', mpAccessToken: 'encrypted(x)' },
+      },
       payment: { status: 'APPROVED', paymentId: 'mp-payment-1' },
     });
+    mercadoPagoInstance.refreshAccessToken.mockResolvedValue(
+      'host-access-token'
+    );
     mercadoPagoInstance.refundPayment.mockResolvedValue({ id: 'refund-1' });
     bookingMock.update.mockRejectedValue(new Error('db down'));
     const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
@@ -634,6 +658,7 @@ describe('createBooking', () => {
       id: 'listing-1',
       title: 'Cozy place',
       pricePerNight: 100,
+      user: { mpAccessToken: 'encrypted(host-token)' },
     });
     userMock.findUnique.mockResolvedValue({ fullName: 'Guest User' });
     bookingMock.findMany.mockResolvedValue([{ id: 'existing' }]);
@@ -651,6 +676,7 @@ describe('createBooking', () => {
       id: 'listing-1',
       title: 'Cozy place',
       pricePerNight: 100,
+      user: { mpAccessToken: 'encrypted(host-token)' },
     });
     userMock.findUnique.mockResolvedValue({ fullName: 'Guest User' });
     const serializationError = new Prisma.PrismaClientKnownRequestError(
@@ -683,6 +709,7 @@ describe('createBooking', () => {
       title: 'Cozy place',
       pricePerNight: 100,
       maxGuests: 2,
+      user: { mpAccessToken: 'encrypted(host-token)' },
     });
     userMock.findUnique.mockResolvedValue({ fullName: 'Guest User' });
     const res = mockRes();
@@ -697,6 +724,24 @@ describe('createBooking', () => {
     expect(bookingMock.create).not.toHaveBeenCalled();
   });
 
+  it('rejects when the listing’s host has no MercadoPago account connected', async () => {
+    listingMock.findFirst.mockResolvedValue({
+      id: 'listing-1',
+      title: 'Cozy place',
+      pricePerNight: 100,
+      maxGuests: 4,
+      user: { mpAccessToken: null },
+    });
+    userMock.findUnique.mockResolvedValue({ fullName: 'Guest User' });
+    const res = mockRes();
+
+    await createBooking({ ...baseReq }, res);
+
+    expect(res.status).toHaveBeenCalledWith(422);
+    expect(bookingMock.findMany).not.toHaveBeenCalled();
+    expect(bookingMock.create).not.toHaveBeenCalled();
+  });
+
   it('creates the booking and returns the MercadoPago init point on success', async () => {
     bookingMock.findMany.mockResolvedValue([]);
     listingMock.findFirst.mockResolvedValue({
@@ -705,13 +750,18 @@ describe('createBooking', () => {
       description: 'A nice place to stay',
       pricePerNight: 100,
       maxGuests: 4,
+      user: { email: 'host@example.com', mpAccessToken: 'encrypted(x)' },
     });
     userMock.findUnique.mockResolvedValue({ fullName: 'Guest User' });
     bookingMock.create.mockResolvedValue({
       id: 'booking-1',
+      totalPrice: 550,
       payment: { id: 'payment-1' },
       listing: { id: 'listing-1' },
     });
+    mercadoPagoInstance.refreshAccessToken.mockResolvedValue(
+      'host-access-token'
+    );
     mercadoPagoInstance.createPreference.mockResolvedValue({
       id: 'pref-1',
       init_point: 'https://mp.test/pref-1',
@@ -722,6 +772,17 @@ describe('createBooking', () => {
 
     await createBooking({ ...baseReq }, res);
 
+    // 5 nights * $100 * 1.1 = $550 total, 10% marketplace fee = $55
+    expect(mercadoPagoInstance.refreshAccessToken).toHaveBeenCalledWith({
+      email: 'host@example.com',
+      mpAccessToken: 'encrypted(x)',
+    });
+    expect(mercadoPagoInstance.createPreference).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hostAccessToken: 'host-access-token',
+        marketplaceFeeAmount: 55,
+      })
+    );
     expect(res.status).toHaveBeenCalledWith(201);
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ initPoint: 'https://mp.test/pref-1' })
@@ -735,6 +796,7 @@ describe('createBooking', () => {
       title: 'Cozy place',
       description: 'A nice place to stay',
       pricePerNight: 100,
+      user: { mpAccessToken: 'encrypted(x)' },
     });
     userMock.findUnique.mockResolvedValue({ fullName: 'Guest User' });
     bookingMock.create.mockResolvedValue({
@@ -742,6 +804,9 @@ describe('createBooking', () => {
       payment: { id: 'payment-1' },
       listing: { id: 'listing-1' },
     });
+    mercadoPagoInstance.refreshAccessToken.mockResolvedValue(
+      'host-access-token'
+    );
     mercadoPagoInstance.createPreference.mockRejectedValue(
       new Error('MP down')
     );
