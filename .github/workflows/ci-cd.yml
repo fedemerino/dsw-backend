@@ -133,13 +133,17 @@ jobs:
             # allowScripts, including @prisma/client's postinstall that generates
             # the client - so generate it explicitly instead of relying on it.
             npx prisma generate
-            export $(grep -v '^#' .env.prod | xargs)
-            npx prisma migrate deploy
-            # --update-env: without it PM2 reuses the env captured at first start,
-            # and Node's --env-file never overrides an already-set variable - so a
-            # rotated credential in .env.prod would silently keep its old value.
-            # startOrRestart: also works when the PM2 daemon is fresh (e.g. after a VPS
-            # reboot) and has no process list yet, where a plain `restart` fails.
-            pm2 startOrRestart ecosystem.config.cjs --update-env
+            # Only Prisma needs an env var from this shell. Don't `export $(... | xargs)`
+            # the whole file: it splits values on spaces (e.g. a Gmail app password),
+            # and PM2 would hand those truncated values to the app, where Node's
+            # --env-file can't override them.
+            DATABASE_URL="$(grep -E '^DATABASE_URL=' .env.prod | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//')" \
+              npx prisma migrate deploy
+            # delete + start (not restart): PM2 keeps the env captured when a process
+            # was created, so recreating it guarantees every value comes fresh from
+            # .env.prod via --env-file (see ecosystem.config.cjs). Also works when the
+            # PM2 daemon is fresh and has no process list yet.
+            pm2 delete reservar-backend || true
+            pm2 start ecosystem.config.cjs
             # Persist the process list so `pm2 resurrect` (run by `pm2 startup` on boot) brings it back.
             pm2 save
