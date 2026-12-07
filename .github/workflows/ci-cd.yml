@@ -138,4 +138,8 @@ jobs:
             # --update-env: without it PM2 reuses the env captured at first start,
             # and Node's --env-file never overrides an already-set variable - so a
             # rotated credential in .env.prod would silently keep its old value.
-            pm2 restart reservar-backend --update-env
+            # startOrRestart: also works when the PM2 daemon is fresh (e.g. after a VPS
+            # reboot) and has no process list yet, where a plain `restart` fails.
+            pm2 startOrRestart ecosystem.config.cjs --update-env
+            # Persist the process list so `pm2 resurrect` (run by `pm2 startup` on boot) brings it back.
+            pm2 save
