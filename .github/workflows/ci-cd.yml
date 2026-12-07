@@ -129,6 +129,13 @@ jobs:
             cd ${{ secrets.VPS_APP_PATH }}
             git pull origin master
             npm ci --omit=dev
+            # npm >= 11.16 skips install scripts of packages not approved via
+            # allowScripts, including @prisma/client's postinstall that generates
+            # the client - so generate it explicitly instead of relying on it.
+            npx prisma generate
             export $(grep -v '^#' .env.prod | xargs)
             npx prisma migrate deploy
-            pm2 restart reservar-backend
+            # --update-env: without it PM2 reuses the env captured at first start,
+            # and Node's --env-file never overrides an already-set variable - so a
+            # rotated credential in .env.prod would silently keep its old value.
+            pm2 restart reservar-backend --update-env
