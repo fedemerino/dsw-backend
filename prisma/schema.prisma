@@ -64,6 +64,12 @@ model User {
   listings            Listing[]
   roles               UserRole[]
 
+  mpUserId            String?              @unique
+  mpAccessToken       String?
+  mpRefreshToken      String?
+  mpTokenExpiresAt    DateTime?
+  mpConnectedAt       DateTime?
+
   @@map("users")
 }
 

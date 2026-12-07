@@ -140,7 +140,7 @@ export const cancelBooking = async (req, res) => {
 
     const booking = await prisma.booking.findUnique({
       where: { id: bookingId },
-      include: { listing: true, payment: true },
+      include: { listing: { include: { user: true } }, payment: true },
     });
 
     if (!booking) {
@@ -181,7 +181,13 @@ export const cancelBooking = async (req, res) => {
       booking.payment?.paymentId
     ) {
       try {
-        await mercadoPagoService.refundPayment(booking.payment.paymentId);
+        const hostAccessToken = await mercadoPagoService.refreshAccessToken(
+          booking.listing.user
+        );
+        await mercadoPagoService.refundPayment(
+          booking.payment.paymentId,
+          hostAccessToken
+        );
         refunded = true;
       } catch (refundError) {
         console.error(
@@ -511,11 +517,25 @@ export const createBooking = async (req, res) => {
     }
 
     const [listing, user] = await Promise.all([
-      prisma.listing.findFirst({ where: { id: listingId } }),
+      prisma.listing.findFirst({
+        where: { id: listingId },
+        include: { user: true },
+      }),
       prisma.user.findUnique({ where: { email }, select: { fullName: true } }),
     ]);
     if (!listing) {
       return res.status(400).json({ message: 'Listing not found' });
+    }
+
+    // Defensive: createListing already requires a connected host, but don't
+    // trust that blindly here - a booking must never be created against a
+    // listing whose host can't actually receive the payment.
+    const host = listing.user;
+    if (!host?.mpAccessToken) {
+      return res.status(422).json({
+        message:
+          'Este anfitrión todavía no configuró sus cobros con MercadoPago.',
+      });
     }
 
     const requestedGuests = guests || 1;
@@ -596,6 +616,10 @@ export const createBooking = async (req, res) => {
       const payerLastName =
         nameParts.length > 1 ? nameParts.slice(1).join(' ') : payerFirstName;
 
+      const hostAccessToken = await mercadoPagoService.refreshAccessToken(host);
+      // Platform commission - see docs/specs/mercadopago-marketplace.spec.md
+      const marketplaceFeeAmount = Math.round(totalPrice * 0.1 * 100) / 100;
+
       const preference = await mercadoPagoService.createPreference({
         items: [
           {
@@ -606,6 +630,8 @@ export const createBooking = async (req, res) => {
           },
         ],
         paymentId: booking.payment.id,
+        hostAccessToken,
+        marketplaceFeeAmount,
         payerEmail: email,
         payerFirstName,
         payerLastName,

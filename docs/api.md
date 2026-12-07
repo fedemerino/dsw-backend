@@ -117,7 +117,7 @@ Un usuario **bloqueado** (`blocked = true`) conserva su cuenta y sus datos pero 
 }
 // 201 -> el listing creado
 ```
-Reglas: `images` requiere mínimo 2 URLs, `amenities` mínimo 1. Las imágenes se suben antes a Cloudinary (ver sección Files) y acá solo se guardan las URLs.
+Reglas: `images` requiere mínimo 2 URLs, `amenities` mínimo 1. Las imágenes se suben antes a Cloudinary (ver sección Files) y acá solo se guardan las URLs. El usuario autenticado debe tener su cuenta de MercadoPago conectada (ver sección MercadoPago abajo) — si no, devuelve `403 { "message": "..." }` antes de validar el resto del body.
 
 ---
 
@@ -144,6 +144,8 @@ Reglas: `images` requiere mínimo 2 URLs, `amenities` mínimo 1. Las imágenes s
 }
 ```
 `startDate`/`endDate` deben ser fechas ISO-8601 completas. Si las fechas se solapan con otra reserva `PENDING`/`CONFIRMED` de la misma publicación, devuelve `400`. El precio total incluye un 10% de recargo de servicio. Si MercadoPago no puede generar el link de pago, la reserva igual queda creada (`PENDING`, sin `initPoint`) y responde `502`.
+
+**Modelo marketplace**: la preferencia de pago se crea con el `access_token` OAuth del anfitrión (dueño de la publicación), no con una cuenta global — el dinero entra directo a su cuenta de MercadoPago. La plataforma se queda con una comisión del 10% del `totalPrice` vía el campo `marketplace_fee` de MercadoPago. Si el anfitrión no tiene MercadoPago conectado, `POST /api/bookings` devuelve `422` (defensivo — no debería poder pasar, ya que `POST /api/listings` ya lo exige al publicar).
 
 **PUT `/api/bookings/:bookingId`**
 ```json
@@ -199,9 +201,33 @@ Datos de referencia oficiales (API de Nación), cargados una vez por el seeder (
 
 | Método | Ruta | Auth | Descripción |
 |---|---|---|---|
+| GET | `/connect` | 🔒 Auth | Devuelve la URL de autorización de MercadoPago para que el host conecte su cuenta |
+| GET | `/callback` | — (state firmado) | Redirect de vuelta de MercadoPago con el `code` de OAuth; MercadoPago lo llama directo, no el frontend |
+| GET | `/status` | 🔒 Auth | `{ "connected": boolean }` — si el usuario autenticado tiene MercadoPago conectado |
+| DELETE | `/disconnect` | 🔒 Auth | Desconecta la cuenta de MercadoPago del usuario autenticado |
 | POST | `/webhook` | — (firma validada) | Notificación de MercadoPago cuando cambia el estado de un pago |
 
-El webhook valida la firma `x-signature` con `MERCADOPAGO_WEBHOOK_SECRET` (si está configurado), busca el pago por `external_reference`, actualiza `Payment.status` y, si el pago fue aprobado, pasa el `Booking` a `CONFIRMED` (o `CANCELLED` si fue rechazado). Ver `docs/arquitectura.md` para el flujo completo.
+El webhook valida la firma `x-signature` con `MERCADOPAGO_WEBHOOK_SECRET` (si está configurado), resuelve qué host lo generó a partir del `user_id` que MercadoPago incluye en el body de la notificación, busca el pago por `external_reference` usando el token de **ese** host, actualiza `Payment.status` y, si el pago fue aprobado, pasa el `Booking` a `CONFIRMED` (o `CANCELLED` si fue rechazado). Ver `docs/arquitectura.md` para el flujo completo.
+
+**GET `/api/mercadopago/connect`**
+```json
+// 200
+{ "url": "https://auth.mercadopago.com/authorization?client_id=...&state=..." }
+```
+El frontend redirige al usuario a esa `url`. El `state` es un JWT de corta duración (10 min) firmado con `JWT_SECRET` que identifica al host — MercadoPago lo devuelve intacto en `/callback`.
+
+**GET `/api/mercadopago/callback?code=...&state=...`**
+
+No devuelve JSON: siempre responde con un redirect `302` al frontend —
+`${FRONTEND_URL}/profile?mp=connected` si pudo intercambiar el `code` y guardar los tokens,
+o `${FRONTEND_URL}/profile?mp=error` ante cualquier falla (state inválido/vencido, error de
+MercadoPago).
+
+**DELETE `/api/mercadopago/disconnect`**
+
+Devuelve `409 { "message": "..." }` si el usuario tiene alguna reserva `CONFIRMED` con
+`startDate` todavía futura (para no dejar un reembolso pendiente sin token con el que
+procesarlo). `200 { "message": "..." }` en caso contrario.
 
 ---
 

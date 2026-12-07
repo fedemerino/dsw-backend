@@ -152,7 +152,7 @@ Este paso 5 es exactamente lo que automatiza el pipeline de CI/CD (ver abajo) �
 
 ## Checklist de variables de entorno en producción
 
-Ver `.env.prod` en la raíz del repo (plantilla con placeholders) y el detalle de cada variable en [`arquitectura.md`](./arquitectura.md#variables-de-entorno). En particular, no reutilizar los secretos de `JWT_SECRET`/`JWT_REFRESH_SECRET` de desarrollo, y usar credenciales de **producción** (no de test) de MercadoPago.
+Ver `.env.prod` en la raíz del repo (plantilla con placeholders) y el detalle de cada variable en [`arquitectura.md`](./arquitectura.md#variables-de-entorno). En particular, no reutilizar los secretos de `JWT_SECRET`/`JWT_REFRESH_SECRET` de desarrollo, y usar credenciales de **producción** (no de test) de MercadoPago — tanto `MERCADOPAGO_ACCESS_TOKEN` como el `MERCADOPAGO_CLIENT_ID`/`MERCADOPAGO_CLIENT_SECRET` de la aplicación tipo Marketplace. Generar también un `MP_TOKEN_ENCRYPTION_KEY` nuevo (no reutilizar el de desarrollo) — perderlo obliga a que todos los hosts reconecten su cuenta.
 
 ## 6. CI/CD (GitHub Actions)
 
