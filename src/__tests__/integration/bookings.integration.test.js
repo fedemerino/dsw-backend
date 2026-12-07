@@ -1,8 +1,12 @@
 import request from 'supertest';
 import { PrismaClient } from '@prisma/client';
 import app from '../../app.js';
+import { encrypt } from '../../services/mp-token-crypto.service.js';
 
 const mockPreferenceCounter = { value: 0 };
+// What MercadoPago's `GET /v1/payments/:id` returns for the webhook test -
+// filled in by that test once it knows the internal Payment id.
+const mockMpPayment = { value: null };
 
 jest.mock('mercadopago', () => ({
   MercadoPagoConfig: jest.fn().mockImplementation(() => ({})),
@@ -16,7 +20,15 @@ jest.mock('mercadopago', () => ({
       });
     }),
   })),
-  Payment: jest.fn().mockImplementation(() => ({ get: jest.fn() })),
+  Payment: jest.fn().mockImplementation(() => ({
+    get: jest
+      .fn()
+      .mockImplementation(() => Promise.resolve(mockMpPayment.value)),
+  })),
+  // Signature validation is unit-tested in mercadopago.service.test.js; here
+  // we only care that a valid notification drives the DB state correctly.
+  WebhookSignatureValidator: { validate: jest.fn() },
+  InvalidWebhookSignatureError: class InvalidWebhookSignatureError extends Error {},
 }));
 
 const prisma = new PrismaClient();
@@ -73,6 +85,21 @@ beforeAll(async () => {
 
   hostToken = await signUpVerifyAndLogin(hostEmail, 'Host User');
   guestToken = await signUpVerifyAndLogin(guestEmail, 'Guest User');
+
+  // createListing now requires a connected MercadoPago account - this suite
+  // is about the booking/payment flow, not the OAuth connect flow (that's
+  // covered by mercadopago.integration.test.js), so connect directly via
+  // Prisma instead of driving the real OAuth redirect dance.
+  await prisma.user.update({
+    where: { email: hostEmail },
+    data: {
+      mpUserId: `test-mp-user-${suffix}`,
+      mpAccessToken: encrypt('test-host-access-token'),
+      mpRefreshToken: encrypt('test-host-refresh-token'),
+      mpTokenExpiresAt: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
+      mpConnectedAt: new Date(),
+    },
+  });
 });
 
 afterAll(async () => {
@@ -222,5 +249,49 @@ describe('Listings + Bookings flow (integration)', () => {
     expect(res.status).toBe(403);
 
     await prisma.user.deleteMany({ where: { email: strangerEmail } });
+  });
+
+  it('confirms the booking when the host-resolved webhook reports an approved payment', async () => {
+    const rebook = await request(app)
+      .post('/api/bookings')
+      .set('Authorization', `Bearer ${guestToken}`)
+      .send({
+        listingId,
+        startDate: '2027-05-01',
+        endDate: '2027-05-05',
+        guests: 1,
+      });
+    const webhookBookingId = rebook.body.booking.id;
+    const payment = await prisma.payment.findUnique({
+      where: { bookingId: webhookBookingId },
+    });
+    mockMpPayment.value = {
+      id: 555000111,
+      status: 'approved',
+      external_reference: payment.id,
+    };
+
+    const res = await request(app)
+      .post('/api/mercadopago/webhook?data.id=555000111&type=payment')
+      .set('x-signature', 'ts=1,v1=ignored')
+      .set('x-request-id', 'req-1')
+      .send({
+        type: 'payment',
+        data: { id: '555000111' },
+        // The connected host's MercadoPago user id - how the webhook finds
+        // whose token to fetch the payment with.
+        user_id: `test-mp-user-${suffix}`,
+      });
+
+    expect(res.status).toBe(200);
+    const updatedPayment = await prisma.payment.findUnique({
+      where: { id: payment.id },
+    });
+    expect(updatedPayment.status).toBe('APPROVED');
+    expect(updatedPayment.paymentId).toBe('555000111');
+    const updatedBooking = await prisma.booking.findUnique({
+      where: { id: webhookBookingId },
+    });
+    expect(updatedBooking.status).toBe('CONFIRMED');
   });
 });
